@@ -2715,72 +2715,66 @@ namespace TinyJSON
         value = std::abs(value);
         is_negative = true;
       }
-      auto initial_pos_value = value;
-      long double int_part;
-      long double frac_part = std::modf(value, &int_part);
-      long long whole = static_cast<long long>(int_part);
 
-      int decimal_digits = 0;
-      while (std::abs(frac_part) > std::numeric_limits<long double>::epsilon() && decimal_digits < TJ_MAX_NUMBER_OF_DIGGITS)
-      {
-        value *= 10;
-        frac_part = std::modf(value, &int_part);
-        ++decimal_digits;
-      }
-
-      // Shift the fractional part to preserve `precision` decimal digits
-      long double scaled_frac = std::modf(initial_pos_value, &int_part) * std::pow(10.0L, decimal_digits);
-      long long fraction = static_cast<long long>(scaled_frac);
+      unsigned long long whole = 0;
+      unsigned long long fraction = 0;
+      unsigned int decimal_digits = 0;
+      split_float(value, whole, fraction, decimal_digits);
       if (fraction == 0)
       {
-        return new TJValueNumberInt(is_negative ? -1 * whole : whole, options);
+        const auto signed_whole = static_cast<long long>(whole);
+        return new TJValueNumberInt(is_negative ? -1 * signed_whole : signed_whole, options);
       }
       return new TJValueNumberFloat(whole, fraction, decimal_digits, is_negative, options);
     }
 
-    static unsigned int get_unsigned_exponent_from_float(long double value)
+    /// <summary>
+    /// Split a float into its whole number, its fraction and the number of decimal digits of the fraction.
+    /// The fraction is rounded to the nearest value, not truncated, a double cannot hold most decimals exactly,
+    /// (6.231 is 6.230999999...), truncating it would lose the last digit, (6.231 would become 6.23).
+    /// </summary>
+    /// <param name="value">The value, the sign is ignored.</param>
+    /// <param name="whole">The whole number.</param>
+    /// <param name="fraction">The fraction, without trailing zeros.</param>
+    /// <param name="fraction_exponent">The number of decimal digits of the fraction.</param>
+    static void split_float(long double value, unsigned long long& whole, unsigned long long& fraction, unsigned int& fraction_exponent)
     {
       value = std::abs(value);
+      const auto initial_pos_value = value;
       long double int_part;
       long double frac_part = std::modf(value, &int_part);
+      whole = static_cast<unsigned long long>(int_part);
 
-      int decimal_digits = 0;
-      while (std::abs(frac_part) > std::numeric_limits<long double>::epsilon() && decimal_digits < TJ_MAX_NUMBER_OF_DIGGITS)
-      {
-        value *= 10;
-        frac_part = std::modf(value, &int_part);
-        ++decimal_digits;
-      }
-      return decimal_digits;
-    }
-
-    static unsigned long long get_fraction_from_float(long double value)
-    {
-      value = std::abs(value);
-      auto initial_pos_value = value;
-      long double int_part;
-      long double frac_part = std::modf(value, &int_part);
-
-      int decimal_digits = 0;
-      while (std::abs(frac_part) > std::numeric_limits<long double>::epsilon() && decimal_digits < TJ_MAX_NUMBER_OF_DIGGITS)
+      unsigned int decimal_digits = 0;
+      while (std::abs(frac_part) > std::numeric_limits<long double>::epsilon() && decimal_digits < static_cast<unsigned int>(TJ_MAX_NUMBER_OF_DIGGITS))
       {
         value *= 10;
         frac_part = std::modf(value, &int_part);
         ++decimal_digits;
       }
 
-      // Shift the fractional part to preserve `precision` decimal digits
-      long double scaled_frac = std::modf(initial_pos_value, &int_part) * std::pow(10.0L, decimal_digits);
-      return static_cast<unsigned long long>(scaled_frac);
-    }
+      const long double scaled_frac = std::modf(initial_pos_value, &int_part) * std::pow(10.0L, static_cast<int>(decimal_digits));
+      fraction = static_cast<unsigned long long>(std::round(scaled_frac));
 
-    static unsigned long long get_whole_number_from_float(long double value)
-    {
-      value = std::abs(value);
-      long double int_part;
-      (void)std::modf(value, &int_part);
-      // we know it is not negative
-      return static_cast<unsigned long long>(int_part);
+      // rounding up can reach the next whole number, (0.9999... rounds to 1.0).
+      const auto one_whole = fast_power_of_10(decimal_digits);
+      if (decimal_digits > 0 && fraction >= one_whole)
+      {
+        whole += 1;
+        fraction -= one_whole;
+      }
+
+      // rounding can leave trailing zeros, (they would only add digits to the fraction).
+      while (fraction != 0 && decimal_digits > 0 && fraction % 10 == 0)
+      {
+        fraction /= 10;
+        --decimal_digits;
+      }
+      if (fraction == 0)
+      {
+        decimal_digits = 0;
+      }
+      fraction_exponent = decimal_digits;
     }
 
     static TJValue* try_create_number_from_parts_no_exponent(const bool& is_negative, const unsigned long long& unsigned_whole_number, const unsigned long long& unsigned_fraction, const unsigned int fraction_exponent, const parse_options& options = {})
@@ -7218,9 +7212,7 @@ namespace TinyJSON
     }
     else
     {
-      _number = TJHelper::get_whole_number_from_float(number);
-      _fraction = TJHelper::get_fraction_from_float(number);
-      _fraction_exponent = TJHelper::get_unsigned_exponent_from_float(number);
+      TJHelper::split_float(number, _number, _fraction, _fraction_exponent);
     }
   }
 
