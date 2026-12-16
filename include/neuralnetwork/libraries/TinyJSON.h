@@ -52,10 +52,11 @@
 // v0.2.8 - conformed empty input parsing to RFC specifications (returns nullptr / throws instead of empty string).
 // v0.2.9 - added line and column numbers to parse messages and TJParseException.
 // v0.2.10 - fixed number overflows when parsing, dumping and getting numbers, (issues #53, #54 and #55).
+// v0.2.11 - fixed floating-point fraction truncation when creating or dumping floats.
 static const short TJ_VERSION_MAJOR = 0;
 static const short TJ_VERSION_MINOR = 2;
-static const short TJ_VERSION_PATCH = 10;
-static const char TJ_VERSION_STRING[] = "0.2.10";
+static const short TJ_VERSION_PATCH = 11;
+static const char TJ_VERSION_STRING[] = "0.2.11";
 
 #ifndef TJ_USE_CHAR
 #  define TJ_USE_CHAR 1

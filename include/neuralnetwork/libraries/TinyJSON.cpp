@@ -2729,52 +2729,108 @@ namespace TinyJSON
     }
 
     /// <summary>
-    /// Split a float into its whole number, its fraction and the number of decimal digits of the fraction.
-    /// The fraction is rounded to the nearest value, not truncated, a double cannot hold most decimals exactly,
-    /// (6.231 is 6.230999999...), truncating it would lose the last digit, (6.231 would become 6.23).
+    /// Split a float into its whole number, rounded fraction, and fraction exponent.
     /// </summary>
-    /// <param name="value">The value, the sign is ignored.</param>
-    /// <param name="whole">The whole number.</param>
-    /// <param name="fraction">The fraction, without trailing zeros.</param>
-    /// <param name="fraction_exponent">The number of decimal digits of the fraction.</param>
     static void split_float(long double value, unsigned long long& whole, unsigned long long& fraction, unsigned int& fraction_exponent)
     {
       value = std::abs(value);
-      const auto initial_pos_value = value;
       long double int_part;
-      long double frac_part = std::modf(value, &int_part);
-      whole = static_cast<unsigned long long>(int_part);
+      const long double initial_frac = std::modf(value, &int_part);
+      const unsigned long long base_whole = static_cast<unsigned long long>(int_part);
 
-      unsigned int decimal_digits = 0;
-      while (std::abs(frac_part) > std::numeric_limits<long double>::epsilon() && decimal_digits < static_cast<unsigned int>(TJ_MAX_NUMBER_OF_DIGGITS))
+      if (initial_frac == 0.0L)
       {
-        value *= 10;
-        frac_part = std::modf(value, &int_part);
-        ++decimal_digits;
+        whole = base_whole;
+        fraction = 0;
+        fraction_exponent = 0;
+        return;
       }
 
-      const long double scaled_frac = std::modf(initial_pos_value, &int_part) * std::pow(10.0L, static_cast<int>(decimal_digits));
-      fraction = static_cast<unsigned long long>(std::round(scaled_frac));
+      const double as_double = static_cast<double>(value);
+      const bool match_double = (static_cast<long double>(as_double) == value);
+      const unsigned int max_digits = static_cast<unsigned int>(TJ_MAX_NUMBER_OF_DIGGITS);
 
-      // rounding up can reach the next whole number, (0.9999... rounds to 1.0).
-      const auto one_whole = fast_power_of_10(decimal_digits);
-      if (decimal_digits > 0 && fraction >= one_whole)
+      unsigned long long scale_ull = 10;
+      unsigned long long best_whole = base_whole;
+      unsigned long long best_fraction = 0;
+      unsigned int best_digits = 0;
+
+      for (unsigned int d = 1; d <= max_digits; ++d)
       {
-        whole += 1;
-        fraction -= one_whole;
+        const long double scale_ld = static_cast<long double>(scale_ull);
+        unsigned long long cand_whole = base_whole;
+        unsigned long long cand_frac = static_cast<unsigned long long>(std::round(initial_frac * scale_ld));
+        if (cand_frac >= scale_ull)
+        {
+          cand_whole += 1;
+          cand_frac -= scale_ull;
+        }
+
+        best_whole = cand_whole;
+        best_fraction = cand_frac;
+        best_digits = d;
+
+        bool matched = false;
+        if (match_double)
+        {
+          const double scale_d = static_cast<double>(scale_ull);
+          double cand_d;
+          if (cand_whole <= (std::numeric_limits<unsigned long long>::max() - cand_frac) / scale_ull)
+          {
+            const unsigned long long total = cand_whole * scale_ull + cand_frac;
+            if (total <= (1ULL << 53))
+            {
+              cand_d = static_cast<double>(total) / scale_d;
+            }
+            else
+            {
+              cand_d = static_cast<double>(cand_whole) + static_cast<double>(cand_frac) / scale_d;
+            }
+          }
+          else
+          {
+            cand_d = static_cast<double>(cand_whole) + static_cast<double>(cand_frac) / scale_d;
+          }
+          matched = (cand_d == as_double);
+        }
+        else
+        {
+          long double cand_ld;
+          if (cand_whole <= (std::numeric_limits<unsigned long long>::max() - cand_frac) / scale_ull)
+          {
+            cand_ld = static_cast<long double>(cand_whole * scale_ull + cand_frac) / scale_ld;
+          }
+          else
+          {
+            cand_ld = static_cast<long double>(cand_whole) + static_cast<long double>(cand_frac) / scale_ld;
+          }
+          matched = (cand_ld == value);
+        }
+
+        if (matched)
+        {
+          break;
+        }
+
+        if (d < max_digits)
+        {
+          scale_ull = fast_multiply_by_10(scale_ull);
+        }
       }
 
-      // rounding can leave trailing zeros, (they would only add digits to the fraction).
-      while (fraction != 0 && decimal_digits > 0 && fraction % 10 == 0)
+      while (best_fraction != 0 && best_digits > 0 && best_fraction % 10 == 0)
       {
-        fraction /= 10;
-        --decimal_digits;
+        best_fraction /= 10;
+        --best_digits;
       }
-      if (fraction == 0)
+      if (best_fraction == 0)
       {
-        decimal_digits = 0;
+        best_digits = 0;
       }
-      fraction_exponent = decimal_digits;
+
+      whole = best_whole;
+      fraction = best_fraction;
+      fraction_exponent = best_digits;
     }
 
     static TJValue* try_create_number_from_parts_no_exponent(const bool& is_negative, const unsigned long long& unsigned_whole_number, const unsigned long long& unsigned_fraction, const unsigned int fraction_exponent, const parse_options& options = {})

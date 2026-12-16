@@ -2,6 +2,11 @@
 
 All notable changes to the `neural-network` library will be documented in this file.
 
+## [Unreleased] - 2026-12-16
+
+### Changed
+- Updated TinyJson to 0.2.11
+
 ## [Unreleased] - 2026-11-24
 
 ### Fixed
