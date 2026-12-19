@@ -2939,7 +2939,7 @@ TEST(NetworkIntegrationTest, VersionConstantsAndClassGetters)
   EXPECT_EQ(NEURALNETWORK_VERSION_MINOR, 0);
   EXPECT_EQ(NEURALNETWORK_VERSION_PATCH, 75);
   EXPECT_STREQ(NEURALNETWORK_VERSION_STRING, "0.0.75");
-  EXPECT_EQ(NEURALNETWORK_VERSION_CODE, ((0 << 16) | (0 << 8) | 73));
+  EXPECT_EQ(NEURALNETWORK_VERSION_CODE, ((0 << 16) | (0 << 8) | 75));
 
   EXPECT_EQ(Version::major(), 0u);
   EXPECT_EQ(Version::minor(), 0u);
@@ -2960,7 +2960,7 @@ TEST(NetworkIntegrationTest, VersionSavedInSerializerAndLoaded)
   const std::string test_path = "test_version_serializer.json";
   NeuralNetworkSerializer::save(nn, test_path);
 
-  // Verify "version": "0.0.73" is present in the raw saved JSON
+  // Verify "version": "0.0.75" is present in the raw saved JSON
   std::ifstream json_file(test_path);
   ASSERT_TRUE(json_file.is_open());
   std::string json_content((std::istreambuf_iterator<char>(json_file)), std::istreambuf_iterator<char>());
