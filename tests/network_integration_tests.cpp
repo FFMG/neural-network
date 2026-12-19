@@ -2937,16 +2937,16 @@ TEST(NetworkIntegrationTest, VersionConstantsAndClassGetters)
 {
   EXPECT_EQ(NEURALNETWORK_VERSION_MAJOR, 0);
   EXPECT_EQ(NEURALNETWORK_VERSION_MINOR, 0);
-  EXPECT_EQ(NEURALNETWORK_VERSION_PATCH, 73);
-  EXPECT_STREQ(NEURALNETWORK_VERSION_STRING, "0.0.73");
+  EXPECT_EQ(NEURALNETWORK_VERSION_PATCH, 75);
+  EXPECT_STREQ(NEURALNETWORK_VERSION_STRING, "0.0.75");
   EXPECT_EQ(NEURALNETWORK_VERSION_CODE, ((0 << 16) | (0 << 8) | 73));
 
   EXPECT_EQ(Version::major(), 0u);
   EXPECT_EQ(Version::minor(), 0u);
-  EXPECT_EQ(Version::patch(), 73u);
-  EXPECT_EQ(Version::code(), 73u);
-  EXPECT_STREQ(Version::string(), "0.0.73");
-  EXPECT_STREQ(NeuralNetwork::version(), "0.0.73");
+  EXPECT_EQ(Version::patch(), 75u);
+  EXPECT_EQ(Version::code(), 75u);
+  EXPECT_STREQ(Version::string(), "0.0.75");
+  EXPECT_STREQ(NeuralNetwork::version(), "0.0.75");
 }
 
 TEST(NetworkIntegrationTest, VersionSavedInSerializerAndLoaded)
@@ -2966,12 +2966,12 @@ TEST(NetworkIntegrationTest, VersionSavedInSerializerAndLoaded)
   std::string json_content((std::istreambuf_iterator<char>(json_file)), std::istreambuf_iterator<char>());
   json_file.close();
 
-  EXPECT_NE(json_content.find("\"version\": \"0.0.73\""), std::string::npos);
+  EXPECT_NE(json_content.find("\"version\": \"0.0.75\""), std::string::npos);
 
   // Load back and verify loaded_version()
   std::unique_ptr<NeuralNetwork> loaded(NeuralNetworkSerializer::load(test_path));
   ASSERT_NE(loaded, nullptr);
-  EXPECT_EQ(loaded->loaded_version(), "0.0.73");
+  EXPECT_EQ(loaded->loaded_version(), "0.0.75");
 
   std::remove(test_path.c_str());
 }

@@ -2,12 +2,12 @@
 
 All notable changes to the `neural-network` library will be documented in this file.
 
-## [Unreleased] - 2026-12-16
+## [0.0.75] - 2026-12-18
 
 ### Changed
-- Updated TinyJson to 0.2.11
+- Updated TinyJson to 0.2.12
 
-## [Unreleased] - 2026-11-24
+## [0.0.74] - 2026-11-24
 
 ### Fixed
 - Suppressed MSVC warning C4834 (`discarding return value of function with [[nodiscard]] attribute`) in `TinyJSON::get_whole_number_from_float` ([`include/neuralnetwork/libraries/TinyJSON.cpp`](./include/neuralnetwork/libraries/TinyJSON.cpp)) by explicitly casting the `std::modf` return value to `void`, resolving CI build failures on newer MSVC toolsets where `<cmath>` functions are marked `[[nodiscard]]`.

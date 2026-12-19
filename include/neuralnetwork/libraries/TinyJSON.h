@@ -21,6 +21,7 @@
 #include <functional>
 #include <exception>
 #include <iterator>
+#include <memory>
 #include <type_traits>
 #include <vector>
 
@@ -53,10 +54,15 @@
 // v0.2.9 - added line and column numbers to parse messages and TJParseException.
 // v0.2.10 - fixed number overflows when parsing, dumping and getting numbers, (issues #53, #54 and #55).
 // v0.2.11 - fixed floating-point fraction truncation when creating or dumping floats.
+// v0.2.12 - Replaced `TJDictionary`'s sorted-array `memmove` indices ($O(N^2)$ insertion) with an $O(1)$ open-addressing FNV-1a hash table
+//           parse_options is now shared rather than copied ... 
+//           Optimised `dump()` / `internal_dump()`
+//           Eliminates RTTI overhead on every getter call.
+//           Replaced `fast_power_of_10` and `get_number_of_digits` to speed things up 
 static const short TJ_VERSION_MAJOR = 0;
 static const short TJ_VERSION_MINOR = 2;
-static const short TJ_VERSION_PATCH = 11;
-static const char TJ_VERSION_STRING[] = "0.2.11";
+static const short TJ_VERSION_PATCH = 12;
+static const char TJ_VERSION_STRING[] = "0.2.12";
 
 #ifndef TJ_USE_CHAR
 #  define TJ_USE_CHAR 1
@@ -472,6 +478,7 @@ class TJDictionary;
   // A simple JSON value, the base of all items in a json
   class TJValue
   {
+    friend TJHelper;
     friend TJValueArray;
     friend TJValueObject;
   private:
@@ -546,7 +553,8 @@ class TJDictionary;
     };
 
   public:
-    TJValue(const parse_options& options = {});
+    TJValue() noexcept;
+    TJValue(const parse_options& options);
     TJValue(const TJValue& other);
     TJValue(TJValue&& other) noexcept;
     TJValue& operator=(const TJValue& other);
@@ -760,7 +768,32 @@ class TJDictionary;
     }
 
   protected:
-    parse_options _parse_options;
+    enum class ValueType : unsigned char
+    {
+      unknown,
+      null_type,
+      boolean_type,
+      string_type,
+      number_int_type,
+      number_float_type,
+      number_exponent_type,
+      array_type,
+      object_type,
+      comment_type
+    };
+
+    using shared_parse_options = std::shared_ptr<const parse_options>;
+
+    shared_parse_options _parse_options;
+    ValueType _value_type;
+
+    TJValue(ValueType type) noexcept;
+    TJValue(ValueType type, const parse_options& options);
+    TJValue(ValueType type, const shared_parse_options& options) noexcept;
+    static const parse_options& default_parse_options();
+    const parse_options& get_parse_options() const noexcept;
+    virtual void internal_set_parse_options(const shared_parse_options& options);
+
     long long get_raw_number() const;
     long double get_raw_float() const;
     std::vector<long long> get_raw_numbers() const;
@@ -772,7 +805,7 @@ class TJDictionary;
     /// <returns></returns>
     virtual TJValue* internal_clone() const = 0;
 
-    virtual void internal_dump(internal_dump_configuration& configuration, const TJCHAR* current_indent) const = 0;
+    virtual void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const = 0;
 
     virtual int internal_size() const;
     virtual const TJValue& internal_at(int index) const;
@@ -863,7 +896,8 @@ class TJDictionary;
     friend TJHelper;
     friend TJValueObject;
   public:
-    TJMember(const TJCHAR* string, const TJValue* value, const parse_options& options = {});
+    TJMember(const TJCHAR* string, const TJValue* value);
+    TJMember(const TJCHAR* string, const TJValue* value, const parse_options& options);
     TJMember(const TJMember& src);
     TJMember(TJMember&& src) noexcept;
     TJMember& operator=(const TJMember& src);
@@ -895,7 +929,8 @@ class TJDictionary;
     /// <param name="string"></param>
     /// <param name="value"></param>
     /// <returns></returns>
-    static TJMember* move(TJCHAR*& string, TJValue*& value, const parse_options& options = {});
+    static TJMember* move(TJCHAR*& string, TJValue*& value);
+    static TJMember* move(TJCHAR*& string, TJValue*& value, const parse_options& options);
 
     /// <summary>
     /// Move a value to the member
@@ -905,7 +940,6 @@ class TJDictionary;
   private:
     TJCHAR* _string;
     TJValue* _value;
-    parse_options _parse_options;
     void free_string();
     void free_value();
   };
@@ -959,7 +993,8 @@ class TJDictionary;
   {
     friend TJHelper;
   public:
-    TJValueObject(const parse_options& options = {});
+    TJValueObject() noexcept;
+    TJValueObject(const parse_options& options);
     TJValueObject(const TJValueObject& other);
     TJValueObject(TJValueObject&& other) noexcept;
     TJValueObject& operator=(const TJValueObject& other);
@@ -1492,6 +1527,9 @@ class TJDictionary;
     }
 #endif
   protected:
+    TJValueObject(const shared_parse_options& options) noexcept;
+    void internal_set_parse_options(const shared_parse_options& options) override;
+
     Optional<long double> get_raw_float(const TJCHAR* key, bool case_sensitive) const;
     Optional<long long> get_raw_number(const TJCHAR* key, bool case_sensitive) const;
     Optional<std::vector<long double>> get_raw_floats(const TJCHAR* key, bool case_sensitive) const;
@@ -1511,9 +1549,11 @@ class TJDictionary;
     /// </summary>
     /// <param name="members"></param>
     /// <returns></returns>
-    static TJValueObject* move(TJDICTIONARY*& members, const parse_options& options = {});
+    static TJValueObject* move(TJDICTIONARY*& members);
+    static TJValueObject* move(TJDICTIONARY*& members, const parse_options& options);
+    static TJValueObject* move(TJDICTIONARY*& members, const shared_parse_options& options);
 
-    void internal_dump(internal_dump_configuration& configuration, const TJCHAR* current_indent) const override;
+    void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
 
     virtual int internal_size() const override;
     virtual const TJValue& internal_at(int index) const override;
@@ -1543,8 +1583,10 @@ class TJDictionary;
   class TJValueArray : public TJValue, protected TJNumberedValues
   {
     friend TJHelper;
+    friend TJValueObject;
   public:
-    TJValueArray(const parse_options& options = {});
+    TJValueArray() noexcept;
+    TJValueArray(const parse_options& options);
     TJValueArray(const TJValueArray& other);
     TJValueArray(TJValueArray&& other) noexcept;
     TJValueArray& operator=(const TJValueArray& other);
@@ -1575,7 +1617,7 @@ class TJDictionary;
 
     void add(const TJValue* value);
     void add_boolean(bool value);
-    void add_string(const char* value);
+    void add_string(const TJCHAR* value);
 
     /// <summary>
     /// Remove an item from the array at a certain location.
@@ -1662,6 +1704,9 @@ class TJDictionary;
 #endif
 
   protected:
+    TJValueArray(const shared_parse_options& options) noexcept;
+    void internal_set_parse_options(const shared_parse_options& options) override;
+
     void add_raw_number(long long value);
     void add_raw_float(long double value);
     void add_raw_numbers(const std::vector<long long>& values);
@@ -1683,9 +1728,11 @@ class TJDictionary;
     /// </summary>
     /// <param name="values"></param>
     /// <returns></returns>
-    static TJValueArray* move(TJLIST*& values, const parse_options& options = {});
+    static TJValueArray* move(TJLIST*& values);
+    static TJValueArray* move(TJLIST*& values, const parse_options& options);
+    static TJValueArray* move(TJLIST*& values, const shared_parse_options& options);
 
-    void internal_dump(internal_dump_configuration& configuration, const TJCHAR* current_indent) const override;
+    void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
     
     virtual int internal_size() const override;
     virtual const TJValue& internal_at(int index) const override;
@@ -1702,8 +1749,11 @@ class TJDictionary;
   class TJValueString : public TJValue
   {
     friend TJHelper;
+    friend TJValueObject;
+    friend TJValueArray;
   public:
-    TJValueString(const TJCHAR* value, const parse_options& options = {});
+    TJValueString(const TJCHAR* value);
+    TJValueString(const TJCHAR* value, const parse_options& options);
     TJValueString(const TJValueString& other);
     TJValueString(TJValueString&& other) noexcept;
     TJValueString& operator=(const TJValueString& other);
@@ -1716,6 +1766,8 @@ class TJDictionary;
     const TJCHAR* raw_value() const;
 
   protected:
+    TJValueString(const TJCHAR* value, const shared_parse_options& options);
+
     /// <summary>
     /// Clone an array into an identical array
     /// </summary>
@@ -1727,9 +1779,11 @@ class TJDictionary;
     /// </summary>
     /// <param name="value"></param>
     /// <returns></returns>
-    static TJValueString* move(TJCHAR*& value, const parse_options& options = {});
+    static TJValueString* move(TJCHAR*& value);
+    static TJValueString* move(TJCHAR*& value, const parse_options& options);
+    static TJValueString* move(TJCHAR*& value, const shared_parse_options& options);
 
-    void internal_dump(internal_dump_configuration& configuration, const TJCHAR* current_indent) const override;
+    void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
 
   private:
     TJCHAR* _value;
@@ -1739,8 +1793,12 @@ class TJDictionary;
   // A bolean JSon
   class TJValueBoolean : public TJValue
   {
+    friend TJHelper;
+    friend TJValueObject;
+    friend TJValueArray;
   public:
-    TJValueBoolean(bool is_true, const parse_options& options = {});
+    TJValueBoolean(bool is_true) noexcept;
+    TJValueBoolean(bool is_true, const parse_options& options);
     TJValueBoolean(const TJValueBoolean& other);
     TJValueBoolean(TJValueBoolean&& other) noexcept;
     TJValueBoolean& operator=(const TJValueBoolean& other);
@@ -1752,12 +1810,14 @@ class TJDictionary;
     bool is_numeric(bool strict = false) const override;
 
   protected:
+    TJValueBoolean(bool is_true, const shared_parse_options& options) noexcept;
+
     /// <summary>
     /// Clone an array into an identical array
     /// </summary>
     TJValue* internal_clone() const override;
 
-    void internal_dump(internal_dump_configuration& configuration, const TJCHAR* current_indent) const override;
+    void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
 
   private:
     bool _is_true;
@@ -1766,8 +1826,12 @@ class TJDictionary;
   // A null JSon
   class TJValueNull : public TJValue
   {
+    friend TJHelper;
+    friend TJValueObject;
+    friend TJValueArray;
   public:
-    TJValueNull(const parse_options& options = {});
+    TJValueNull() noexcept;
+    TJValueNull(const parse_options& options);
     TJValueNull(const TJValueNull& other);
     TJValueNull(TJValueNull&& other) noexcept;
     TJValueNull& operator=(const TJValueNull& other);
@@ -1778,19 +1842,23 @@ class TJDictionary;
     bool is_numeric(bool strict = false) const override;
 
   protected:
+    TJValueNull(const shared_parse_options& options) noexcept;
+
     /// <summary>
     /// Clone an array into an identical array
     /// </summary>
     TJValue* internal_clone() const override;
 
-    void internal_dump(internal_dump_configuration& configuration, const TJCHAR* current_indent) const override;
+    void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
   };
 
   // A number JSon, float or int
   class TJValueNumber : public TJValue
   {
   protected:
-    TJValueNumber(bool is_negative, const parse_options& options = {});
+    TJValueNumber(ValueType type, bool is_negative) noexcept;
+    TJValueNumber(ValueType type, bool is_negative, const parse_options& options);
+    TJValueNumber(ValueType type, bool is_negative, const shared_parse_options& options) noexcept;
     TJValueNumber(const TJValueNumber& other);
     TJValueNumber(TJValueNumber&& other) noexcept;
     TJValueNumber& operator=(const TJValueNumber& other);
@@ -1811,9 +1879,14 @@ class TJDictionary;
   // A number JSon, float or int
   class TJValueNumberInt : public TJValueNumber
   {
+    friend TJHelper;
+    friend TJValueObject;
+    friend TJValueArray;
   public:
-    TJValueNumberInt(const long long& number, const parse_options& options = {});
-    TJValueNumberInt(const unsigned long long& number, const bool is_negative, const parse_options& options = {});
+    TJValueNumberInt(const long long& number) noexcept;
+    TJValueNumberInt(const long long& number, const parse_options& options);
+    TJValueNumberInt(const unsigned long long& number, const bool is_negative) noexcept;
+    TJValueNumberInt(const unsigned long long& number, const bool is_negative, const parse_options& options);
     TJValueNumberInt(const TJValueNumberInt& other);
     TJValueNumberInt(TJValueNumberInt&& other) noexcept;
     TJValueNumberInt& operator=(const TJValueNumberInt& other);
@@ -1824,12 +1897,15 @@ class TJDictionary;
     long double get_float() const;
 
   protected:
+    TJValueNumberInt(const long long& number, const shared_parse_options& options) noexcept;
+    TJValueNumberInt(const unsigned long long& number, const bool is_negative, const shared_parse_options& options) noexcept;
+
     /// <summary>
     /// Clone an array into an identical array
     /// </summary>
     TJValue* internal_clone() const override;
 
-    void internal_dump(internal_dump_configuration& configuration, const TJCHAR* current_indent) const override;
+    void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
 
   private:
     unsigned long long _number;
@@ -1838,9 +1914,14 @@ class TJDictionary;
   // A number JSon, float or int
   class TJValueNumberFloat : public TJValueNumber
   {
+    friend TJHelper;
+    friend TJValueObject;
+    friend TJValueArray;
   public:
-    TJValueNumberFloat(long double number, const parse_options& options = {});
-    TJValueNumberFloat(const unsigned long long& number, const unsigned long long& fraction, const unsigned int fraction_exponent, bool is_negative, const parse_options& options = {});
+    TJValueNumberFloat(long double number);
+    TJValueNumberFloat(long double number, const parse_options& options);
+    TJValueNumberFloat(const unsigned long long& number, const unsigned long long& fraction, const unsigned int fraction_exponent, bool is_negative) noexcept;
+    TJValueNumberFloat(const unsigned long long& number, const unsigned long long& fraction, const unsigned int fraction_exponent, bool is_negative, const parse_options& options);
     TJValueNumberFloat(const TJValueNumberFloat& other);
     TJValueNumberFloat(TJValueNumberFloat&& other) noexcept;
     TJValueNumberFloat& operator=(const TJValueNumberFloat& other);
@@ -1850,12 +1931,15 @@ class TJDictionary;
     long double get_number() const;
 
   protected:
+    TJValueNumberFloat(long double number, const shared_parse_options& options);
+    TJValueNumberFloat(const unsigned long long& number, const unsigned long long& fraction, const unsigned int fraction_exponent, bool is_negative, const shared_parse_options& options) noexcept;
+
     /// <summary>
     /// Clone an array into an identical array
     /// </summary>
     TJValue* internal_clone() const override;
 
-    void internal_dump(internal_dump_configuration& configuration, const TJCHAR* current_indent) const override;
+    void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
 
   private:
     void make_string_if_needed() const;
@@ -1868,8 +1952,10 @@ class TJDictionary;
   // A number JSon, float or int
   class TJValueNumberExponent : public TJValueNumber
   {
+    friend TJHelper;
   public:
-    TJValueNumberExponent(const unsigned long long& number, const unsigned long long& fraction, const unsigned int fraction_exponent, const int exponent,bool is_negative, const parse_options& options = {});
+    TJValueNumberExponent(const unsigned long long& number, const unsigned long long& fraction, const unsigned int fraction_exponent, const int exponent, bool is_negative) noexcept;
+    TJValueNumberExponent(const unsigned long long& number, const unsigned long long& fraction, const unsigned int fraction_exponent, const int exponent, bool is_negative, const parse_options& options);
     TJValueNumberExponent(const TJValueNumberExponent& other);
     TJValueNumberExponent(TJValueNumberExponent&& other) noexcept;
     TJValueNumberExponent& operator=(const TJValueNumberExponent& other);
@@ -1879,12 +1965,14 @@ class TJDictionary;
     long double get_number() const;
 
   protected:
+    TJValueNumberExponent(const unsigned long long& number, const unsigned long long& fraction, const unsigned int fraction_exponent, const int exponent, bool is_negative, const shared_parse_options& options) noexcept;
+
     /// <summary>
     /// Clone an array into an identical value object
     /// </summary>
     TJValue* internal_clone() const override;
 
-    void internal_dump(internal_dump_configuration& configuration, const TJCHAR* current_indent) const override;
+    void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
 
   private:
     void make_string_if_needed() const;
@@ -1900,7 +1988,8 @@ class TJDictionary;
   {
     friend TJHelper;
   public:
-    TJValueComment(const TJCHAR* value, const parse_options& options = {});
+    TJValueComment(const TJCHAR* value);
+    TJValueComment(const TJCHAR* value, const parse_options& options);
     TJValueComment(const TJValueComment& other);
     TJValueComment(TJValueComment&& other) noexcept;
     TJValueComment& operator=(const TJValueComment& other);
@@ -1913,6 +2002,8 @@ class TJDictionary;
     const TJCHAR* raw_value() const;
 
   protected:
+    TJValueComment(const TJCHAR* value, const shared_parse_options& options);
+
     /// <summary>
     /// Clone a comment into an identical comment object
     /// </summary>
@@ -1921,9 +2012,11 @@ class TJDictionary;
     /// <summary>
     /// Move the value ownership of the comment string.
     /// </summary>
-    static TJValueComment* move(TJCHAR*& value, const parse_options& options = {});
+    static TJValueComment* move(TJCHAR*& value);
+    static TJValueComment* move(TJCHAR*& value, const parse_options& options);
+    static TJValueComment* move(TJCHAR*& value, const shared_parse_options& options);
 
-    void internal_dump(internal_dump_configuration& configuration, const TJCHAR* current_indent) const override;
+    void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
 
   private:
     TJCHAR* _value;
