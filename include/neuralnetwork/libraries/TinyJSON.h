@@ -803,6 +803,7 @@ class TJDictionary;
 
     shared_parse_options _parse_options;
     ValueType _value_type;
+    bool _has_inline_string;
 
     TJValue(ValueType type) noexcept;
     TJValue(ValueType type, const parse_options& options);
@@ -921,7 +922,12 @@ class TJDictionary;
     TJMember(TJMember&& src) noexcept;
     TJMember& operator=(const TJMember& src);
     TJMember& operator=(TJMember&& src) noexcept;
-    virtual ~TJMember();
+    ~TJMember();
+
+    static void* operator new(std::size_t size);
+    static void* operator new(std::size_t size, void* place) noexcept;
+    static void operator delete(void* pointer) noexcept;
+    static void operator delete(void* pointer, void* place) noexcept;
 
     const TJCHAR* name() const;
     const TJValue* value() const;
@@ -950,6 +956,8 @@ class TJDictionary;
     /// <returns></returns>
     static TJMember* move(TJCHAR*& string, TJValue*& value);
     static TJMember* move(TJCHAR*& string, TJValue*& value, const parse_options& options);
+    static TJMember* create(const TJCHAR* string, TJValue* value);
+    TJMember* clone() const;
 
     /// <summary>
     /// Move a value to the member
@@ -959,6 +967,7 @@ class TJDictionary;
   private:
     TJCHAR* _string;
     TJValue* _value;
+    bool _has_inline_string;
     void free_string();
     void free_value();
   };
@@ -1911,6 +1920,11 @@ class TJDictionary;
     TJValueString& operator=(TJValueString&& other) noexcept;
     virtual ~TJValueString();
 
+    static void* operator new(std::size_t size);
+    static void* operator new(std::size_t size, void* place) noexcept;
+    static void operator delete(void* pointer) noexcept;
+    static void operator delete(void* pointer, void* place) noexcept;
+
     bool is_string() const override;
     bool is_numeric(bool strict = false) const override;
 
@@ -1918,6 +1932,7 @@ class TJDictionary;
 
   protected:
     TJValueString(const TJCHAR* value, const shared_parse_options& options);
+    static TJValueString* create(const TJCHAR* value, const shared_parse_options& options);
 
     /// <summary>
     /// Clone an array into an identical array

@@ -29,6 +29,7 @@
 #include <cerrno>
 #include <fstream>
 #include <limits>
+#include <new>
 
 #if defined(_WIN32)
   #include <io.h>
@@ -1766,6 +1767,18 @@ namespace TinyJSON
         power++;
       }
       return decimal;
+    }
+
+    static TJCHAR* duplicate_string(const TJCHAR* source)
+    {
+      if (nullptr == source)
+      {
+        return nullptr;
+      }
+      const auto length = string_length(source);
+      auto copy = new TJCHAR[length + 1];
+      copy_string(source, copy, length);
+      return copy;
     }
 
     /// <summary>
@@ -4659,8 +4672,14 @@ namespace TinyJSON
 
   TJMember::TJMember(TJMember&& src) noexcept :
     _string(src._string),
-    _value(src._value)
+    _value(src._value),
+    _has_inline_string(false)
   {
+    if (src._has_inline_string)
+    {
+      _string = TJHelper::duplicate_string(src._string);
+      src.free_string();
+    }
     src._string = nullptr;
     src._value = nullptr;
   }
@@ -4671,12 +4690,7 @@ namespace TinyJSON
     {
       free_string();
       free_value();
-      if (src._string != nullptr)
-      {
-        const auto& length = TJHelper::string_length(src._string);
-        _string = new TJCHAR[length + 1];
-        TJHelper::copy_string(src._string, _string, length);
-      }
+      _string = TJHelper::duplicate_string(src._string);
       if (src._value != nullptr)
       {
         _value = src._value->clone();
@@ -4691,7 +4705,16 @@ namespace TinyJSON
     {
       free_string();
       free_value();
-      _string = src._string;
+      if (src._has_inline_string)
+      {
+        // the name is part of the other member's allocation, so we cannot take it.
+        _string = TJHelper::duplicate_string(src._string);
+        src.free_string();
+      }
+      else
+      {
+        _string = src._string;
+      }
       _value = src._value;
       src._string = nullptr;
       src._value = nullptr;
@@ -4701,18 +4724,60 @@ namespace TinyJSON
 
   TJMember::TJMember(const TJCHAR* string, const TJValue* value) :
     _string(nullptr),
-    _value(nullptr)
+    _value(nullptr),
+    _has_inline_string(false)
   {
-    if (string != nullptr)
-    {
-      const auto& length = TJHelper::string_length(string);
-      _string = new TJCHAR[length + 1];
-      TJHelper::copy_string(string, _string, length);
-    }
+    _string = TJHelper::duplicate_string(string);
     if (value != nullptr)
     {
       _value = value->clone();
     }
+  }
+
+  void* TJMember::operator new(std::size_t size)
+  {
+    return ::operator new(size);
+  }
+
+  void* TJMember::operator new(std::size_t size, void* place) noexcept
+  {
+    (void)size;
+    return place;
+  }
+
+  void TJMember::operator delete(void* pointer) noexcept
+  {
+    ::operator delete(pointer);
+  }
+
+  void TJMember::operator delete(void* pointer, void* place) noexcept
+  {
+    (void)pointer;
+    (void)place;
+  }
+
+  TJMember* TJMember::create(const TJCHAR* string, TJValue* value)
+  {
+    if (nullptr == string)
+    {
+      auto member = new TJMember(nullptr, nullptr);
+      member->_value = value;
+      return member;
+    }
+    const auto length = TJHelper::string_length(string);
+    void* block = ::operator new(sizeof(TJMember) + (length + 1) * sizeof(TJCHAR));
+    auto member = new (block) TJMember(nullptr, nullptr);
+    auto name = reinterpret_cast<TJCHAR*>(member + 1);
+    TJHelper::copy_string(string, name, length);
+    member->_string = name;
+    member->_has_inline_string = true;
+    member->_value = value;
+    return member;
+  }
+
+  TJMember* TJMember::clone() const
+  {
+    return create(_string, _value == nullptr ? nullptr : _value->clone());
   }
 
   TJMember::TJMember(const TJCHAR* string, const TJValue* value, const parse_options& options) :
@@ -4774,11 +4839,12 @@ namespace TinyJSON
 
   void TJMember::free_string()
   {
-    if (nullptr != _string)
+    if (!_has_inline_string)
     {
       delete[] _string;
     }
     _string = nullptr;
+    _has_inline_string = false;
   }
 
   const TJMember& TJMember::null_member()
@@ -4801,6 +4867,7 @@ namespace TinyJSON
   TJValue::TJValue() noexcept :
     _parse_options(nullptr),
     _value_type(ValueType::unknown),
+    _has_inline_string(false),
     _last_dump(nullptr)
   {
   }
@@ -4808,6 +4875,7 @@ namespace TinyJSON
   TJValue::TJValue(const parse_options& options) :
     _parse_options(std::make_shared<const parse_options>(options)),
     _value_type(ValueType::unknown),
+    _has_inline_string(false),
     _last_dump(nullptr)
   {
   }
@@ -4815,6 +4883,7 @@ namespace TinyJSON
   TJValue::TJValue(ValueType type) noexcept :
     _parse_options(nullptr),
     _value_type(type),
+    _has_inline_string(false),
     _last_dump(nullptr)
   {
   }
@@ -4822,6 +4891,7 @@ namespace TinyJSON
   TJValue::TJValue(ValueType type, const parse_options& options) :
     _parse_options(std::make_shared<const parse_options>(options)),
     _value_type(type),
+    _has_inline_string(false),
     _last_dump(nullptr)
   {
   }
@@ -4829,6 +4899,7 @@ namespace TinyJSON
   TJValue::TJValue(ValueType type, const shared_parse_options& options) noexcept :
     _parse_options(options),
     _value_type(type),
+    _has_inline_string(false),
     _last_dump(nullptr)
   {
   }
@@ -4852,6 +4923,7 @@ namespace TinyJSON
   TJValue::TJValue(const TJValue& other) :
     _parse_options(other._parse_options),
     _value_type(other._value_type),
+    _has_inline_string(false),
     _last_dump(nullptr)
   {
   }
@@ -4859,6 +4931,7 @@ namespace TinyJSON
   TJValue::TJValue(TJValue&& other) noexcept :
     _parse_options(std::move(other._parse_options)),
     _value_type(other._value_type),
+    _has_inline_string(false),
     _last_dump(other._last_dump)
   {
     other._last_dump = nullptr;
@@ -5327,6 +5400,11 @@ namespace TinyJSON
     TJValue(std::move(other)),
     _value(other._value)
   {
+    if (other._has_inline_string)
+    {
+      _value = TJHelper::duplicate_string(other._value);
+      other.free_value();
+    }
     other._value = nullptr;
   }
 
@@ -5352,7 +5430,16 @@ namespace TinyJSON
     {
       TJValue::operator=(std::move(other));
       free_value();
-      _value = other._value;
+      if (other._has_inline_string)
+      {
+        // the text is part of the other value's allocation, so we cannot take it.
+        _value = TJHelper::duplicate_string(other._value);
+        other.free_value();
+      }
+      else
+      {
+        _value = other._value;
+      }
       other._value = nullptr;
     }
     return *this;
@@ -5393,12 +5480,56 @@ namespace TinyJSON
   /// <returns></returns>
   TJValue* TJValueString::internal_move()
   {
+    if (_has_inline_string)
+    {
+      auto string = create(_value, _parse_options);
+      free_value();
+      return string;
+    }
     return new TJValueString(std::move(*this));
   }
 
   TJValue* TJValueString::internal_clone() const
   {
-    return new TJValueString(*this);
+    return create(_value, _parse_options);
+  }
+
+  void* TJValueString::operator new(std::size_t size)
+  {
+    return ::operator new(size);
+  }
+
+  void* TJValueString::operator new(std::size_t size, void* place) noexcept
+  {
+    (void)size;
+    return place;
+  }
+
+  void TJValueString::operator delete(void* pointer) noexcept
+  {
+    ::operator delete(pointer);
+  }
+
+  void TJValueString::operator delete(void* pointer, void* place) noexcept
+  {
+    (void)pointer;
+    (void)place;
+  }
+
+  TJValueString* TJValueString::create(const TJCHAR* value, const shared_parse_options& options)
+  {
+    if (nullptr == value)
+    {
+      return new TJValueString(nullptr, options);
+    }
+    const auto length = TJHelper::string_length(value);
+    void* block = ::operator new(sizeof(TJValueString) + (length + 1) * sizeof(TJCHAR));
+    auto string = new (block) TJValueString(nullptr, options);
+    auto text = reinterpret_cast<TJCHAR*>(string + 1);
+    TJHelper::copy_string(value, text, length);
+    string->_value = text;
+    string->_has_inline_string = true;
+    return string;
   }
 
   void TJValueString::internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const
@@ -5574,11 +5705,12 @@ namespace TinyJSON
 
   void TJValueString::free_value()
   {
-    if (nullptr != _value)
+    if (!_has_inline_string)
     {
       delete[] _value;
     }
     _value = nullptr;
+    _has_inline_string = false;
   }
 
   const TJCHAR* TJValueString::raw_value() const
@@ -5793,14 +5925,14 @@ namespace TinyJSON
 #if TJ_INCLUDE_STDVECTOR == 1
       for (const auto& member : *other._members)
       {
-        _members->push_back(new TJMember(*member));
+        _members->push_back(member->clone());
       }
 #else
       auto size = other._members->size();
       for (unsigned int i = 0; i < size; ++i)
       {
         const auto& member = other._members->at(i);
-        _members->set(new TJMember(*member), get_parse_options());
+        _members->set(member->clone(), get_parse_options());
       }
 #endif
     }
@@ -5827,14 +5959,14 @@ namespace TinyJSON
 #if TJ_INCLUDE_STDVECTOR == 1
         for (const auto& member : *other._members)
         {
-          _members->push_back(new TJMember(*member));
+          _members->push_back(member->clone());
         }
 #else
         auto size = other._members->size();
         for (unsigned int i = 0; i < size; ++i)
         {
           const auto& member = other._members->at(i);
-          _members->set(new TJMember(*member), get_parse_options());
+          _members->set(member->clone(), get_parse_options());
         }
 #endif
       }
@@ -5898,8 +6030,8 @@ namespace TinyJSON
       _members = new TJDICTIONARY();
     }
 
-    auto member = new TJMember(key, nullptr);
-    TJValue* value_string = new TJValueString(value, _parse_options);
+    auto member = TJMember::create(key, nullptr);
+    TJValue* value_string = TJValueString::create(value, _parse_options);
     member->move_value(value_string);
     move_member_to_members(member);
   }
@@ -5916,7 +6048,7 @@ namespace TinyJSON
       _members = new TJDICTIONARY();
     }
 
-    auto member = new TJMember(key, nullptr);
+    auto member = TJMember::create(key, nullptr);
     TJValue* value_null = new TJValueNull(_parse_options);
     member->move_value(value_null);
     move_member_to_members(member);
@@ -5935,7 +6067,7 @@ namespace TinyJSON
       _members = new TJDICTIONARY();
     }
 
-    auto member = new TJMember(key, nullptr);
+    auto member = TJMember::create(key, nullptr);
     auto clone = value->clone();
     member->move_value(clone);
     move_member_to_members(member);
@@ -5948,7 +6080,7 @@ namespace TinyJSON
       _members = new TJDICTIONARY();
     }
 
-    auto member = new TJMember(key, nullptr);
+    auto member = TJMember::create(key, nullptr);
     auto moved = value.internal_move();
     member->move_value(moved);
     move_member_to_members(member);
@@ -5967,7 +6099,7 @@ namespace TinyJSON
       _members = new TJDICTIONARY();
     }
 
-    auto member = new TJMember(key, nullptr);
+    auto member = TJMember::create(key, nullptr);
     TJValue* value_int = new TJValueNumberInt(value, _parse_options);
     member->move_value(value_int);
     move_member_to_members(member);
@@ -5986,7 +6118,7 @@ namespace TinyJSON
       _members = new TJDICTIONARY();
     }
 
-    auto member = new TJMember(key, nullptr);
+    auto member = TJMember::create(key, nullptr);
     TJValue* value_number = TJHelper::try_create_number_from_float(value, _parse_options);
     member->move_value(value_number);
     move_member_to_members(member);
@@ -6005,7 +6137,7 @@ namespace TinyJSON
       _members = new TJDICTIONARY();
     }
 
-    auto member = new TJMember(key, nullptr);
+    auto member = TJMember::create(key, nullptr);
     TJValue* value_boolean = new TJValueBoolean(value, _parse_options);
     member->move_value(value_boolean);
     move_member_to_members(member);
@@ -6177,7 +6309,7 @@ namespace TinyJSON
       _members = new TJDICTIONARY();
     }
 
-    auto member = new TJMember(key, nullptr);
+    auto member = TJMember::create(key, nullptr);
     TJValue* value_array = new TJValueArray(_parse_options);
     auto array = reinterpret_cast<TJValueArray*>(value_array);
     for (const auto& value : values)
@@ -6195,7 +6327,7 @@ namespace TinyJSON
       _members = new TJDICTIONARY();
     }
 
-    auto member = new TJMember(key, nullptr);
+    auto member = TJMember::create(key, nullptr);
     TJValue* value_array = new TJValueArray(_parse_options);
     auto array = reinterpret_cast<TJValueArray*>(value_array);
     for (const auto& value : values)
@@ -6225,7 +6357,7 @@ namespace TinyJSON
 #if TJ_INCLUDE_STDVECTOR == 1
       for (const auto& member : *_members)
       {
-        members->push_back(new TJMember(*member));
+        members->push_back(member->clone());
       }
 #else
       auto size = _members->size();
@@ -6233,7 +6365,7 @@ namespace TinyJSON
       for (unsigned int i = 0; i < size; ++i)
       {
         const auto& member = _members->at(i);
-        members->set(new TJMember(*member), options);
+        members->set(member->clone(), options);
       }
 #endif
       object->_members = members;
@@ -7183,7 +7315,7 @@ namespace TinyJSON
 
   void TJValueArray::add_string(const TJCHAR* value)
   {
-    auto* objectString = new TJValueString(value, _parse_options);
+    auto* objectString = TJValueString::create(value, _parse_options);
     add_move(objectString);
   }
 
