@@ -59,10 +59,11 @@
 //           Optimised `dump()` / `internal_dump()`
 //           Eliminates RTTI overhead on every getter call.
 //           Replaced `fast_power_of_10` and `get_number_of_digits` to speed things up 
+// v0.2.13 - iterators, `at( ... )` and `operator[int]` no longer search from the start of the array/object for each item.
 static const short TJ_VERSION_MAJOR = 0;
 static const short TJ_VERSION_MINOR = 2;
-static const short TJ_VERSION_PATCH = 12;
-static const char TJ_VERSION_STRING[] = "0.2.12";
+static const short TJ_VERSION_PATCH = 13;
+static const char TJ_VERSION_STRING[] = "0.2.13";
 
 #ifndef TJ_USE_CHAR
 #  define TJ_USE_CHAR 1
@@ -486,6 +487,7 @@ class TJDictionary;
     class base_iterator
     {
       friend TJValue;
+      struct end_tag {};
       int _current;
       const int _size;
 #if __cplusplus >= 201402L  // C++14 or later
@@ -495,17 +497,28 @@ class TJDictionary;
 #endif            
       TJValueType& _type;
 
+      base_iterator(TJValueType& type, end_tag) :
+        _current(type.internal_size()),
+        _size(_current),
+        _type(type)
+      {
+      }
+
       static base_iterator make_begin(TJValueType& value)
       {
-        base_iterator it(value);
-        it._current = 0;
-        return it;
+        return base_iterator(value);
       }
       static base_iterator make_end(TJValueType& value)
       {
-        base_iterator it(value);
-        it._current = it._size;
-        return it;
+        return base_iterator(value, end_tag());
+      }
+
+      void skip_comments() noexcept
+      {
+        while (_current < _size && !_type.internal_is_item(_current))
+        {
+          ++_current;
+        }
       }
     public:
       base_iterator(TJValueType& type) :
@@ -513,6 +526,7 @@ class TJDictionary;
         _size(type.internal_size()),
         _type(type)
       {
+        skip_comments();
       }
 
       const TJValueType& operator*() const noexcept
@@ -525,19 +539,22 @@ class TJDictionary;
       }
       base_iterator& operator++() noexcept
       {
-        ++_current;
-        if (_current >= _size)
+        if (_current < _size)
         {
-          _current = _size;
+          ++_current;
+          skip_comments();
         }
         return *this;
       }
       base_iterator& operator--() noexcept
       {
-        --_current;
-        if (_current < 0)
+        for (int previous = _current - 1; previous >= 0; --previous)
         {
-          _current = 0;
+          if (_type.internal_is_item(previous))
+          {
+            _current = previous;
+            break;
+          }
         }
         return *this;
       }
@@ -804,10 +821,12 @@ class TJDictionary;
     /// </summary>
     /// <returns></returns>
     virtual TJValue* internal_clone() const = 0;
+    virtual TJValue* internal_move() = 0;
 
     virtual void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const = 0;
 
     virtual int internal_size() const;
+    virtual bool internal_is_item(int index) const;
     virtual const TJValue& internal_at(int index) const;
     virtual TJValue& internal_at(int index);
 
@@ -947,20 +966,36 @@ class TJDictionary;
   class TJNumberedValues
   {
   protected:
-    TJNumberedValues() noexcept : _number_of_items(-1)
+    TJNumberedValues() noexcept :
+      _number_of_items(-1),
+      _item_positions(nullptr),
+      _number_of_item_positions(0),
+      _item_positions_capacity(0)
     {
     }
-    TJNumberedValues(const TJNumberedValues& other) noexcept : _number_of_items(other._number_of_items)
+    TJNumberedValues(const TJNumberedValues& other) noexcept :
+      _number_of_items(other._number_of_items),
+      _item_positions(nullptr),
+      _number_of_item_positions(0),
+      _item_positions_capacity(0)
     {
     }
-    TJNumberedValues(TJNumberedValues&& other) noexcept : _number_of_items(other._number_of_items)
+    TJNumberedValues(TJNumberedValues&& other) noexcept :
+      _number_of_items(other._number_of_items),
+      _item_positions(other._item_positions),
+      _number_of_item_positions(other._number_of_item_positions),
+      _item_positions_capacity(other._item_positions_capacity)
     {
       other._number_of_items = 0;
+      other._item_positions = nullptr;
+      other._number_of_item_positions = 0;
+      other._item_positions_capacity = 0;
     }
     TJNumberedValues& operator=(const TJNumberedValues& other) noexcept
     {
       if (this != &other)
       {
+        free_item_positions();
         _number_of_items = other._number_of_items;
       }
       return *this;
@@ -969,22 +1004,117 @@ class TJDictionary;
     {
       if (this != &other)
       {
+        free_item_positions();
         _number_of_items = other._number_of_items;
+        _item_positions = other._item_positions;
+        _number_of_item_positions = other._number_of_item_positions;
+        _item_positions_capacity = other._item_positions_capacity;
         other._number_of_items = 0;
+        other._item_positions = nullptr;
+        other._number_of_item_positions = 0;
+        other._item_positions_capacity = 0;
       }
       return *this;
     }
+    ~TJNumberedValues()
+    {
+      free_item_positions();
+    }
+
     int get_number_of_items() const noexcept {
       return _number_of_items;
     };
     void reset_number_of_items() noexcept {
       _number_of_items = -1;
+      free_item_positions();
     }
     void set_number_of_items(int number_of_items) const noexcept {
       _number_of_items = number_of_items;
     }
+
+    void element_added(bool is_comment, unsigned int number_of_elements)
+    {
+      if (number_of_elements == 1)
+      {
+        _number_of_items = 0;
+        _number_of_item_positions = 0;
+      }
+      if (_number_of_items != -1 && !is_comment)
+      {
+        if (_item_positions != nullptr)
+        {
+          add_item_position(number_of_elements - 1);
+        }
+        ++_number_of_items;
+      }
+    }
+
+    void item_removed(unsigned int item_index) noexcept
+    {
+      if (_number_of_items <= 0)
+      {
+        reset_number_of_items();
+        return;
+      }
+      if (_item_positions != nullptr)
+      {
+        for (unsigned int i = item_index + 1; i < _number_of_item_positions; ++i)
+        {
+          _item_positions[i - 1] = _item_positions[i] - 1;
+        }
+        --_number_of_item_positions;
+      }
+      --_number_of_items;
+    }
+
+    bool has_item_positions() const noexcept
+    {
+      return _item_positions != nullptr;
+    }
+
+    unsigned int item_position(unsigned int item_index) const noexcept
+    {
+      return _item_positions[item_index];
+    }
+
+    void begin_item_positions(unsigned int capacity) const
+    {
+      free_item_positions();
+      _item_positions_capacity = capacity < 8 ? 8 : capacity;
+      _item_positions = new unsigned int[_item_positions_capacity];
+      _number_of_item_positions = 0;
+    }
+
+    void add_item_position(unsigned int element_index) const
+    {
+      if (_number_of_item_positions == _item_positions_capacity)
+      {
+        const unsigned int capacity = _item_positions_capacity * 2;
+        auto* item_positions = new unsigned int[capacity];
+        for (unsigned int i = 0; i < _number_of_item_positions; ++i)
+        {
+          item_positions[i] = _item_positions[i];
+        }
+        delete[] _item_positions;
+        _item_positions = item_positions;
+        _item_positions_capacity = capacity;
+      }
+      _item_positions[_number_of_item_positions++] = element_index;
+    }
+
   private:
+    void free_item_positions() const noexcept
+    {
+      delete[] _item_positions;
+      _item_positions = nullptr;
+      _number_of_item_positions = 0;
+      _item_positions_capacity = 0;
+    }
+
     mutable int _number_of_items;
+    mutable unsigned int* _item_positions;
+    mutable unsigned int _number_of_item_positions;
+    mutable unsigned int _item_positions_capacity;
   };
 
 
@@ -1366,6 +1496,8 @@ class TJDictionary;
       set(key, &value);
     }
 
+    void set(const TJCHAR* key, TJValue&& value);
+
     /// <summary>
     /// Set the value of a ... value
     /// </summary>
@@ -1431,14 +1563,24 @@ class TJDictionary;
       set_string(key, value.c_str());
     }
 
-    /// <summary>
-    /// Set the value of a ... value
-    /// </summary>
-    /// <param name="key"></param>
-    /// <param name="value"></param>
-    /// <returns></returns>
+    inline void set(const std::string& key, const TJValue* value)
+    {
+      set(key.c_str(), value);
+    }
+
+    inline void set(const std::string& key, const TJValue& value)
+    {
+      set(key.c_str(), value);
+    }
+
+    inline void set(const std::string& key, TJValue&& value)
+    {
+      set(key.c_str(), std::move(value));
+    }
+
     template<typename T>
-    void set(const std::string& key, const T& value)
+    typename std::enable_if<!std::is_base_of<TJValue, typename std::remove_pointer<T>::type>::value, void>::type
+    set(const std::string& key, const T& value)
     {
       set<T>(key.c_str(), value);
     }
@@ -1543,6 +1685,8 @@ class TJDictionary;
     /// </summary>
     TJValue* internal_clone() const override;
 
+    TJValue* internal_move() override;
+
     /// <summary>
     /// Move the value ownership to the members.
     /// The caller will _not_ delete!
@@ -1556,6 +1700,7 @@ class TJDictionary;
     void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
 
     virtual int internal_size() const override;
+    virtual bool internal_is_item(int index) const override;
     virtual const TJValue& internal_at(int index) const override;
     virtual TJValue& internal_at(int index) override;
 
@@ -1577,6 +1722,7 @@ class TJDictionary;
 
     void move_member_to_members(TJMember* member);
     void free_members();
+    void build_item_positions() const;
   };
 
   // A Json object that contain an array of key/value pairs.
@@ -1616,6 +1762,7 @@ class TJDictionary;
     bool is_numeric(bool strict = false) const override;
 
     void add(const TJValue* value);
+    void add(TJValue&& value);
     void add_boolean(bool value);
     void add_string(const TJCHAR* value);
 
@@ -1722,6 +1869,8 @@ class TJDictionary;
     /// </summary>
     TJValue* internal_clone() const override;
 
+    TJValue* internal_move() override;
+
     /// <summary>
     /// Move the value ownership to the values.
     /// The caller will _not_ delete!
@@ -1735,6 +1884,7 @@ class TJDictionary;
     void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
     
     virtual int internal_size() const override;
+    virtual bool internal_is_item(int index) const override;
     virtual const TJValue& internal_at(int index) const override;
     virtual TJValue& internal_at(int index) override;
 
@@ -1743,6 +1893,7 @@ class TJDictionary;
     TJLIST* _values;
 
     void free_values();
+    void build_item_positions() const;
   };
 
   // A string JSon
@@ -1772,6 +1923,8 @@ class TJDictionary;
     /// Clone an array into an identical array
     /// </summary>
     TJValue* internal_clone() const override;
+
+    TJValue* internal_move() override;
 
     /// <summary>
     /// Move the value ownership of the string.
@@ -1817,6 +1970,8 @@ class TJDictionary;
     /// </summary>
     TJValue* internal_clone() const override;
 
+    TJValue* internal_move() override;
+
     void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
 
   private:
@@ -1848,6 +2003,8 @@ class TJDictionary;
     /// Clone an array into an identical array
     /// </summary>
     TJValue* internal_clone() const override;
+
+    TJValue* internal_move() override;
 
     void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
   };
@@ -1905,6 +2062,8 @@ class TJDictionary;
     /// </summary>
     TJValue* internal_clone() const override;
 
+    TJValue* internal_move() override;
+
     void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
 
   private:
@@ -1939,6 +2098,8 @@ class TJDictionary;
     /// </summary>
     TJValue* internal_clone() const override;
 
+    TJValue* internal_move() override;
+
     void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
 
   private:
@@ -1971,6 +2132,8 @@ class TJDictionary;
     /// Clone an array into an identical value object
     /// </summary>
     TJValue* internal_clone() const override;
+
+    TJValue* internal_move() override;
 
     void internal_dump(internal_dump_configuration& configuration, unsigned int indent_depth) const override;
 
@@ -2008,6 +2171,8 @@ class TJDictionary;
     /// Clone a comment into an identical comment object
     /// </summary>
     TJValue* internal_clone() const override;
+
+    TJValue* internal_move() override;
 
     /// <summary>
     /// Move the value ownership of the comment string.
