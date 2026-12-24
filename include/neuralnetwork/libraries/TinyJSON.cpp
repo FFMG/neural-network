@@ -1678,10 +1678,14 @@ namespace TinyJSON
     /// <returns></returns>
     static long long fast_hex_to_decimal(const TJCHAR* source)
     {
+      return fast_hex_to_decimal(source, string_length(source));
+    }
+
+    static long long fast_hex_to_decimal(const TJCHAR* source, unsigned int length)
+    {
       long long decimal = 0ll;
-      auto length = string_length(source);
       auto power = 0;
-      for (int i = length - 1; i >= 0; --i)
+      for (int i = static_cast<int>(length) - 1; i >= 0; --i)
       {
         unsigned int number = 0;
         switch (source[i])
@@ -2516,6 +2520,33 @@ namespace TinyJSON
       return TJValueComment::move(result, parse_result.shared_options());
     }
 
+    static bool try_scan_unescaped_string(const TJCHAR*& p, TJCHAR quote_char, const TJCHAR*& start, unsigned int& length) noexcept
+    {
+      typedef typename std::make_unsigned<TJCHAR>::type unsigned_char_type;
+      const TJCHAR* cursor = p;
+      while (true)
+      {
+        const TJCHAR c = *cursor;
+        if (c == quote_char)
+        {
+          const auto span = static_cast<size_t>(cursor - p);
+          if (span + 1 > TJ_DEFAULT_STRING_MAX_READ_SIZE)
+          {
+            return false;
+          }
+          start = p;
+          length = static_cast<unsigned int>(span);
+          p = cursor + 1;
+          return true;
+        }
+        if (c == TJ_ESCAPE_REVERSE_SOLIDUS || static_cast<unsigned int>(static_cast<unsigned_char_type>(c)) <= 0x0D)
+        {
+          return false;
+        }
+        ++cursor;
+      }
+    }
+
     static TJCHAR* try_continue_read_string(const TJCHAR*& p, ParseResult& parse_result, TJCHAR quote_char)
     {
       int result_pos = 0;
@@ -3210,102 +3241,66 @@ namespace TinyJSON
       return try_create_number_from_parts_negative_exponent(is_negative, unsigned_whole_number, unsigned_fraction, fraction_exponent, positive_exponent, options);
     }
 
-    /// <summary>
-    /// The function looks for a whole number and stops as soon as we find decimal and/or exponent.
-    /// </summary>
-    /// <param name="p">The current string pointer.</param>
-    /// <returns></returns>
-    static TJCHAR* try_read_whole_number(const TJCHAR*& p, ParseResult& parse_result)
+    static bool is_json_space(const TJCHAR c) noexcept
     {
-      const TJCHAR* start = nullptr;
-      int found_spaces = 0;
-      while (*p != TJ_NULL_TERMINATOR)
+      return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    }
+
+    static bool try_read_digit_span(const TJCHAR*& p, ParseResult& parse_result, const TJCHAR*& digit_start, unsigned int& digit_length)
+    {
+      while (is_json_space(*p))
       {
-        switch (*p)
+        ++p;
+      }
+
+      digit_start = p;
+      while (*p >= '0' && *p <= '9')
+      {
+        ++p;
+      }
+      digit_length = static_cast<unsigned int>(p - digit_start);
+      if (digit_length == 0)
+      {
+        digit_start = nullptr;
+        return false;
+      }
+
+      if (is_json_space(*p))
+      {
+        while (is_json_space(*p))
         {
-          TJ_CASE_SPACE
-            if (nullptr != start)
-            {
-              ++found_spaces;
-            }
-          p++;
-          break;
-
-          TJ_CASE_DIGIT
-            if (nullptr == start)
-            {
-              start = p; // this is the start
-            }
-          if (found_spaces > 0)
-          {
-            // ERROR: Number has a space between it.
-            parse_result.assign_exception_message(p, "Number has a space between it.");
-            return nullptr;
-          }
-          p++;
-          break;
-
-        default:
-          return read_string(start, p, found_spaces);
+          ++p;
+        }
+        if (*p >= '0' && *p <= '9')
+        {
+          parse_result.assign_exception_message(p, "Number has a space between it.");
+          digit_start = nullptr;
+          digit_length = 0;
+          return false;
         }
       }
-
-      return read_string(start, p, found_spaces);
+      return true;
     }
 
-    static TJCHAR* read_string(const TJCHAR* start, const TJCHAR* end, int spaces)
+    static unsigned int fast_string_to_unsigned_long_long_without_overflow(const TJCHAR* p, const unsigned int length, const unsigned int maximum_number_of_significant_digits, unsigned long long& number)
     {
-      if (nullptr == start)
+      if (length <= 19 && length <= maximum_number_of_significant_digits)
       {
-        // ERROR: unknown character
-        return nullptr;
+        unsigned long long value = 0;
+        for (unsigned int i = 0; i < length; ++i)
+        {
+          value = fast_multiply_by_10(value) + static_cast<unsigned long long>(p[i] - '0');
+        }
+        number = value;
+        return length;
       }
-      // Calculate the length of the text inside the quotes
-      const auto& length = static_cast<unsigned int>(end - start - spaces);
-      // Allocate memory for the result string
-      TJCHAR* result = new TJCHAR[length + 1];
-      TJHelper::copy_string(start, result, length);
-      result[length] = TJ_NULL_TERMINATOR; // Null-terminate the string
-      return result;
-    }
 
-    static TJCHAR* try_read_whole_number_as_fraction(const TJCHAR*& p, ParseResult& parse_result)
-    {
-      // try read the number
-      auto whole_number = try_read_whole_number(p, parse_result);
-      if (nullptr == whole_number)
-      {
-        parse_result.assign_exception_message(p, "Fraction does not have a number after the token '.'");
-        return nullptr;
-      }
-      // trip the trailling zeros are they are not needed in a fraction
-      // but we need to make sure that we have at least one
-      // so 42.000000 becomes 42.0
-      auto len = TJHelper::string_length(whole_number);
-      while (len > 1 && whole_number[len - 1] == '0')
-      {
-        whole_number[len - 1] = TJ_NULL_TERMINATOR;
-        --len;
-      }
-      return whole_number;
-    }
-
-    /// <summary>
-    /// Convert a string of digits to an unsigned long long, but stop before the number overflows
-    /// or before we read more than maximum_number_of_significant_digits, (leading zeros are not significant).
-    /// </summary>
-    /// <param name="p">The string of digits, it should only contain digits.</param>
-    /// <param name="maximum_number_of_significant_digits">The maximum number of significant digits we want to read.</param>
-    /// <param name="number">The number we read.</param>
-    /// <returns>The number of digits we read, if it is less than the length of the string then the rest of the digits were ignored.</returns>
-    static unsigned int fast_string_to_unsigned_long_long_without_overflow(const TJCHAR* p, const unsigned int maximum_number_of_significant_digits, unsigned long long& number)
-    {
       number = 0;
       unsigned int number_of_digits_read = 0;
       unsigned int number_of_significant_digits = 0;
-      while (*p >= '0' && *p <= '9')
+      for (unsigned int i = 0; i < length; ++i)
       {
-        const auto& digit = static_cast<unsigned long long>(*p - '0');
+        const auto digit = static_cast<unsigned long long>(p[i] - '0');
         if (number != 0 || digit != 0)
         {
           if (number_of_significant_digits >= maximum_number_of_significant_digits)
@@ -3320,25 +3315,18 @@ namespace TinyJSON
         }
         number = fast_multiply_by_10(number) + digit;
         ++number_of_digits_read;
-        ++p;
       }
       return number_of_digits_read;
     }
 
-    /// <summary>
-    /// Check if a string of digits contains at least one non zero digit.
-    /// </summary>
-    /// <param name="p">The string of digits, it should only contain digits.</param>
-    /// <returns>True if at least one of the digits is not zero.</returns>
-    static bool has_non_zero_digit(const TJCHAR* p)
+    static bool has_non_zero_digit(const TJCHAR* p, const unsigned int length)
     {
-      while (*p >= '0' && *p <= '9')
+      for (unsigned int i = 0; i < length; ++i)
       {
-        if (*p != '0')
+        if (p[i] != '0')
         {
           return true;
         }
-        ++p;
       }
       return false;
     }
@@ -3422,20 +3410,10 @@ namespace TinyJSON
       return result;
     }
 
-    static bool has_possible_double_zero(const TJCHAR* p)
+    static TJValue* try_read_hex_number(const TJCHAR*& p, bool is_negative, ParseResult& parse_result)
     {
-      if (p[0] == TJ_NULL_TERMINATOR || p[1] == TJ_NULL_TERMINATOR || p[0] != '0')
-      {
-        return false;
-      }
-      // if the number is 0121 then it is wrong
-      // but if we have 0.121 then it is valid
-      return p[0] == '0' && p[1] != '.';
-    }
-
-    static TJValue* try_read_hex_number(const TJCHAR*& p, bool is_negative, const TJValue::shared_parse_options& options)
-    {
-      p += 2; // skip 0x
+      const TJCHAR* hex_start = p;
+      p += 2;
       const TJCHAR* start = p;
       while (TJHelper::is_hex(*p))
       {
@@ -3443,16 +3421,17 @@ namespace TinyJSON
       }
       if (p == start)
       {
+        parse_result.assign_exception_message(hex_start, "Invalid hexadecimal number.");
         return nullptr;
       }
-      unsigned int length = static_cast<unsigned int>(p - start);
-      TJCHAR* hex = new TJCHAR[length + 1];
-      TJHelper::copy_string(start, hex, length);
-      hex[length] = TJ_NULL_TERMINATOR;
-      long long decimal = TJHelper::fast_hex_to_decimal(hex);
-      delete[] hex;
-      if (decimal < 0) return nullptr;
-      return new TJValueNumberInt(is_negative ? -1 * decimal : decimal, options);
+      const unsigned int length = static_cast<unsigned int>(p - start);
+      const long long decimal = TJHelper::fast_hex_to_decimal(start, length);
+      if (decimal < 0)
+      {
+        parse_result.assign_exception_message(hex_start, "Invalid hexadecimal number.");
+        return nullptr;
+      }
+      return new TJValueNumberInt(is_negative ? -1 * decimal : decimal, parse_result.shared_options());
     }
 
     static TJValue* try_read_special_number(const TJCHAR*& p, bool is_negative, ParseResult& parse_result)
@@ -3499,90 +3478,85 @@ namespace TinyJSON
       // JSON5 Hexadecimal
       if (parse_result.options().specification == parse_options::json5_1_0_0 && *p == '0' && (*(p + 1) == 'x' || *(p + 1) == 'X'))
       {
-        return try_read_hex_number(p, is_negative, parse_result.shared_options());
+        return try_read_hex_number(p, is_negative, parse_result);
       }
 
-      // then try and read the digit(s).
-      auto possible_number = try_read_whole_number(p, parse_result);
-      if (nullptr == possible_number)
+      const TJCHAR* whole_start = nullptr;
+      unsigned int whole_length = 0;
+      unsigned long long unsigned_whole_number = 0;
+      unsigned int number_of_whole_digits_ignored = 0;
+      if (!try_read_digit_span(p, parse_result, whole_start, whole_length))
       {
-        if (*p == '.' && parse_result.options().specification == parse_options::json5_1_0_0)
+        if (!parse_result.has_exception_message() && *p == '.' && parse_result.options().specification == parse_options::json5_1_0_0)
         {
-          // Leading decimal point
-          possible_number = new TJCHAR[2];
-          possible_number[0] = '0';
-          possible_number[1] = TJ_NULL_TERMINATOR;
+          unsigned_whole_number = 0;
+          number_of_whole_digits_ignored = 0;
         }
         else
         {
-          // ERROR: Could not locate the number.
           return nullptr;
         }
       }
-
-      if (has_possible_double_zero(possible_number) && parse_result.options().specification != parse_options::json5_1_0_0)
+      else
       {
-        // ERROR: Numbers cannot have leading zeros
-        parse_result.assign_exception_message(number_start, "Numbers cannot have leading zeros.");
-        delete[] possible_number;
-        return nullptr;
+        if (whole_length > 1 && whole_start[0] == '0' && parse_result.options().specification != parse_options::json5_1_0_0)
+        {
+          parse_result.assign_exception_message(number_start, "Numbers cannot have leading zeros.");
+          return nullptr;
+        }
+
+        const unsigned int number_of_whole_digits_read = fast_string_to_unsigned_long_long_without_overflow(whole_start, whole_length, whole_length, unsigned_whole_number);
+        number_of_whole_digits_ignored = whole_length - number_of_whole_digits_read;
+        if (has_non_zero_digit(whole_start + number_of_whole_digits_read, number_of_whole_digits_ignored))
+        {
+          parse_result.raise(parse_options::message_type::warning, number_start, TJCHARPREFIX("Whole number exceeds supported precision, some digits were truncated."));
+        }
       }
 
-      // convert that number to an unsigned long long
-      // if the number is too big, (more than 18446744073709551615), we keep the digits that fit
-      // and the digits we could not read are added to the exponent, (we lose some precision).
-      unsigned long long unsigned_whole_number = 0;
-      const auto& number_of_whole_digits = string_length(possible_number);
-      const auto& number_of_whole_digits_read = fast_string_to_unsigned_long_long_without_overflow(possible_number, number_of_whole_digits, unsigned_whole_number);
-      const auto& number_of_whole_digits_ignored = number_of_whole_digits - number_of_whole_digits_read;
-      if (has_non_zero_digit(possible_number + number_of_whole_digits_read))
-      {
-        parse_result.raise(parse_options::message_type::warning, number_start, TJCHARPREFIX("Whole number exceeds supported precision, some digits were truncated."));
-      }
-      delete[] possible_number;
-
-      // read the fraction if there is one.
       unsigned long long unsigned_fraction = 0;
       unsigned int fraction_exponent = 0;
       if (*p == '.')
       {
         p++;
-        const auto& possible_fraction_number = try_read_whole_number_as_fraction(p, parse_result);
-        if (nullptr == possible_fraction_number)
+        const TJCHAR* fraction_start = nullptr;
+        unsigned int fraction_length = 0;
+        if (!try_read_digit_span(p, parse_result, fraction_start, fraction_length))
         {
-          if (parse_result.options().specification == parse_options::json5_1_0_0)
+          if (!parse_result.has_exception_message() && parse_result.options().specification == parse_options::json5_1_0_0)
           {
-            // Trailing decimal point is OK
             unsigned_fraction = 0;
             fraction_exponent = 0;
           }
           else
           {
-            // ERROR: we cannot have a number like '-12.' or '42.
+            if (!parse_result.has_exception_message())
+            {
+              parse_result.assign_exception_message(p, "Fraction does not have a number after the token '.'");
+            }
             return nullptr;
           }
         }
         else
         {
+          while (fraction_length > 1 && fraction_start[fraction_length - 1] == '0')
+          {
+            --fraction_length;
+          }
           if (number_of_whole_digits_ignored == 0)
           {
-            // Keep at most TJ_MAX_NUMBER_OF_DIGGITS significant digits; leading zeros are preserved.
-            fraction_exponent = fast_string_to_unsigned_long_long_without_overflow(possible_fraction_number, static_cast<unsigned int>(TJ_MAX_NUMBER_OF_DIGGITS), unsigned_fraction);
-            if (has_non_zero_digit(possible_fraction_number + fraction_exponent))
+            fraction_exponent = fast_string_to_unsigned_long_long_without_overflow(fraction_start, fraction_length, static_cast<unsigned int>(TJ_MAX_NUMBER_OF_DIGGITS), unsigned_fraction);
+            if (has_non_zero_digit(fraction_start + fraction_exponent, fraction_length - fraction_exponent))
             {
               parse_result.raise(parse_options::message_type::warning, number_start, TJCHARPREFIX("Fraction exceeds supported precision, some digits were truncated."));
             }
           }
-          else if (has_non_zero_digit(possible_fraction_number))
+          else if (has_non_zero_digit(fraction_start, fraction_length))
           {
             parse_result.raise(parse_options::message_type::warning, number_start, TJCHARPREFIX("Whole number exceeds supported precision, the fraction was ignored."));
           }
-          delete[] possible_fraction_number;
         }
       }
 
-      // try read the exponent if there is one.
-      // the digits of the whole number we could not read are added to the exponent
       long long exponent = static_cast<long long>(number_of_whole_digits_ignored);
       if (*p == 'e' || *p == 'E')
       {
@@ -3598,26 +3572,25 @@ namespace TinyJSON
         {
           p++;
         }
-        const auto& possible_exponent = try_read_whole_number(p, parse_result);
-        if (nullptr == possible_exponent)
+        const TJCHAR* exponent_start = nullptr;
+        unsigned int exponent_length = 0;
+        if (!try_read_digit_span(p, parse_result, exponent_start, exponent_length))
         {
-          // ERROR: we cannot have a number like '-12e' or '42e
-          parse_result.assign_exception_message(p, "Number has exponent 'e' or 'E' but does not have a number.");
+          if (!parse_result.has_exception_message())
+          {
+            parse_result.assign_exception_message(p, "Number has exponent 'e' or 'E' but does not have a number.");
+          }
           return nullptr;
         }
 
-        // read the exponent without overflowing, if we cannot read all of it then it is too big.
         unsigned long long unsigned_exponent = 0;
-        const auto& number_of_exponent_digits = string_length(possible_exponent);
-        const auto& number_of_exponent_digits_read = fast_string_to_unsigned_long_long_without_overflow(possible_exponent, number_of_exponent_digits, unsigned_exponent);
-        delete[] possible_exponent;
-        if (number_of_exponent_digits_read != number_of_exponent_digits || unsigned_exponent > static_cast<unsigned long long>(TJ_MAX_EXPONENT))
+        const unsigned int number_of_exponent_digits_read = fast_string_to_unsigned_long_long_without_overflow(exponent_start, exponent_length, exponent_length, unsigned_exponent);
+        if (number_of_exponent_digits_read != exponent_length || unsigned_exponent > static_cast<unsigned long long>(TJ_MAX_EXPONENT))
         {
           parse_result.assign_exception_message(number_start, "Number exponent is out of range.");
           return nullptr;
         }
 
-        // as per the spec it is allowed to have 1e00
         exponent += is_negative_exponent ? -1 * static_cast<long long>(unsigned_exponent) : static_cast<long long>(unsigned_exponent);
       }
 
@@ -3699,14 +3672,10 @@ namespace TinyJSON
       {
         p++;
       }
-      unsigned int length = static_cast<unsigned int>(p - start);
-      TJCHAR* key = new TJCHAR[length + 1];
-      TJHelper::copy_string(start, key, length);
-      key[length] = TJ_NULL_TERMINATOR;
+      const unsigned int length = static_cast<unsigned int>(p - start);
 
       if (!try_skip_colon(p))
       {
-        delete[] key;
         parse_result.assign_exception_message(p, "Could not locate the expected colon after the unquoted key.");
         return nullptr;
       }
@@ -3714,10 +3683,9 @@ namespace TinyJSON
       auto value = try_read_Value(p, parse_result);
       if (nullptr == value)
       {
-        delete[] key;
         return nullptr;
       }
-      return TJMember::move(key, value);
+      return TJMember::create(start, length, value);
     }
 
     /// <summary>
@@ -4081,15 +4049,18 @@ namespace TinyJSON
         TJ_CASE_START_STRING
         {
           TJCHAR quote_char = c;
-          auto string_value = try_continue_read_string(++p, parse_result, quote_char);
+          ++p;
+          const TJCHAR* string_start = nullptr;
+          unsigned int string_length = 0;
+          if (try_scan_unescaped_string(p, quote_char, string_start, string_length))
+          {
+            return TJValueString::create(string_start, string_length, parse_result.shared_options());
+          }
+          auto string_value = try_continue_read_string(p, parse_result, quote_char);
           if (nullptr == string_value)
           {
-            //  ERROR: could not read the string properly.
             return nullptr;
           }
-
-          // whave read the string
-          // no need to try and move further forward.
           return TJValueString::move(string_value, parse_result.shared_options());
         }
 
@@ -4212,20 +4183,33 @@ namespace TinyJSON
 
     static TJMember* try_read_string_and_value(const TJCHAR*& p, ParseResult& parse_result, TJCHAR quote_char)
     {
-      // first we look for the string, all the elements are supposed to have one.
-      auto string_value = try_continue_read_string(++p, parse_result, quote_char);
+      ++p;
+      const TJCHAR* key_start = nullptr;
+      unsigned int key_length = 0;
+      if (try_scan_unescaped_string(p, quote_char, key_start, key_length))
+      {
+        if (!try_skip_colon(p))
+        {
+          parse_result.assign_exception_message(p, "Could not locate the expected colon after the key value.");
+          return nullptr;
+        }
+        auto value = try_read_Value(p, parse_result);
+        if (nullptr == value)
+        {
+          return nullptr;
+        }
+        return TJMember::create(key_start, key_length, value);
+      }
+
+      auto string_value = try_continue_read_string(p, parse_result, quote_char);
       if (string_value == nullptr)
       {
-        //  ERROR: could not read the string
         return nullptr;
       }
 
-      // then we look for the colon
-      // only white spaces and the colon are allowed here.
       if (!try_skip_colon(p))
       {
         delete[] string_value;
-        //  ERROR: could not locate the expected colon after the key value
         parse_result.assign_exception_message(p, "Could not locate the expected colon after the key value.");
         return nullptr;
       }
@@ -4234,7 +4218,6 @@ namespace TinyJSON
       if (nullptr == value)
       {
         delete[] string_value;
-        //  ERROR: Could not read the value, the error was logged.
         return nullptr;
       }
       return TJMember::move(string_value, value);
@@ -4764,11 +4747,19 @@ namespace TinyJSON
       member->_value = value;
       return member;
     }
-    const auto length = TJHelper::string_length(string);
+    return create(string, TJHelper::string_length(string), value);
+  }
+
+  TJMember* TJMember::create(const TJCHAR* string, unsigned int length, TJValue* value)
+  {
     void* block = ::operator new(sizeof(TJMember) + (length + 1) * sizeof(TJCHAR));
     auto member = new (block) TJMember(nullptr, nullptr);
     auto name = reinterpret_cast<TJCHAR*>(member + 1);
-    TJHelper::copy_string(string, name, length);
+    if (length > 0)
+    {
+      std::memcpy(name, string, static_cast<size_t>(length) * sizeof(TJCHAR));
+    }
+    name[length] = TJ_NULL_TERMINATOR;
     member->_string = name;
     member->_has_inline_string = true;
     member->_value = value;
@@ -5522,11 +5513,19 @@ namespace TinyJSON
     {
       return new TJValueString(nullptr, options);
     }
-    const auto length = TJHelper::string_length(value);
+    return create(value, TJHelper::string_length(value), options);
+  }
+
+  TJValueString* TJValueString::create(const TJCHAR* value, unsigned int length, const shared_parse_options& options)
+  {
     void* block = ::operator new(sizeof(TJValueString) + (length + 1) * sizeof(TJCHAR));
     auto string = new (block) TJValueString(nullptr, options);
     auto text = reinterpret_cast<TJCHAR*>(string + 1);
-    TJHelper::copy_string(value, text, length);
+    if (length > 0)
+    {
+      std::memcpy(text, value, static_cast<size_t>(length) * sizeof(TJCHAR));
+    }
+    text[length] = TJ_NULL_TERMINATOR;
     string->_value = text;
     string->_has_inline_string = true;
     return string;

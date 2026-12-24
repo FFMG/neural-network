@@ -957,6 +957,7 @@ class TJDictionary;
     static TJMember* move(TJCHAR*& string, TJValue*& value);
     static TJMember* move(TJCHAR*& string, TJValue*& value, const parse_options& options);
     static TJMember* create(const TJCHAR* string, TJValue* value);
+    static TJMember* create(const TJCHAR* string, unsigned int length, TJValue* value);
     TJMember* clone() const;
 
     /// <summary>
@@ -1933,6 +1934,7 @@ class TJDictionary;
   protected:
     TJValueString(const TJCHAR* value, const shared_parse_options& options);
     static TJValueString* create(const TJCHAR* value, const shared_parse_options& options);
+    static TJValueString* create(const TJCHAR* value, unsigned int length, const shared_parse_options& options);
 
     /// <summary>
     /// Clone an array into an identical array
